@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FansVilla · device notifications</title>
+<style>
+  :root { color-scheme: dark; --bg:#0a0a0b; --card:#141416; --line:#232326; --text:#f4f4f5; --muted:#8a8a90; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+  header { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:14px 16px; background:rgba(10,10,11,.92); backdrop-filter:blur(12px); border-bottom:1px solid var(--line); }
+  h1 { font-size:15px; font-weight:600; margin:0; letter-spacing:-.2px; }
+  .dot { width:7px; height:7px; border-radius:50%; background:#4ade80; box-shadow:0 0 8px #4ade80; }
+  .dot.paused { background:#f59e0b; box-shadow:none; }
+  .meta { margin-left:auto; color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
+  select, input, button { padding:8px 10px; border-radius:9px; border:1px solid var(--line); background:var(--card); color:var(--text); font:inherit; outline:none; }
+  select { max-width:230px; }
+  input { flex:1; min-width:140px; max-width:260px; }
+  button { cursor:pointer; }
+  main { padding:14px 16px 60px; max-width:860px; margin:0 auto; }
+  .row { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:10px; }
+  .row-top { display:flex; align-items:baseline; gap:8px; }
+  .app { font-weight:600; font-size:13px; }
+  .pkg { color:var(--muted); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .time { margin-left:auto; color:var(--muted); font-size:11px; white-space:nowrap; }
+  .who { color:#9ca3af; font-size:11px; margin-top:4px; }
+  .title { font-weight:600; margin-top:6px; }
+  .body { color:#cfcfd4; margin-top:2px; word-break:break-word; }
+  .empty { color:var(--muted); padding:40px 0; text-align:center; }
+  .error { color:#f87171; padding:16px; border:1px solid #7f1d1d; border-radius:12px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>device notifications</h1>
+  <select id="device"><option value="">All devices</option></select>
+  <input id="q" placeholder="Search app, title, body…" />
+  <button id="toggle">Pause</button>
+  <span class="meta" id="meta">—</span>
+</header>
+<main id="list"><div class="empty">Loading…</div></main>
+<script>
+  // Same host as the storage page, so this works for any project ref.
+  const API = location.origin + '/functions/v1/notification-viewer';
+
+  const list = document.getElementById('list');
+  const meta = document.getElementById('meta');
+  const dot = document.getElementById('dot');
+  const toggle = document.getElementById('toggle');
+  const q = document.getElementById('q');
+  const deviceSel = document.getElementById('device');
+
+  // Token comes from the link once, then stays in this browser.
+  const params = new URLSearchParams(location.search);
+  let token = params.get('t') || localStorage.getItem('fv_viewer_token') || '';
+  if (params.get('t')) localStorage.setItem('fv_viewer_token', params.get('t'));
+
+  let paused = false;
+  let timer = null;
+  let rows = [];
+  let devicesAt = 0;
+
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => (
+    { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]
+  ));
+
+  const ago = (iso) => {
+    const d = Date.now() - new Date(iso).getTime();
+    if (d < 60e3) return Math.round(d / 1e3) + 's ago';
+    if (d < 36e5) return Math.round(d / 6e4) + 'm ago';
+    if (d < 864e5) return Math.round(d / 36e5) + 'h ago';
+    return Math.round(d / 864e5) + 'd ago';
+  };
+
+  const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
+
+  const withToken = (path) => {
+    const sep = path.includes('?') ? '&' : '?';
+    return API + path + sep + 't=' + encodeURIComponent(token);
+  };
+
+  function render() {
+    if (!rows.length) {
+      list.innerHTML = '<div class="empty">No rows yet — keep access on and wait for a notification.</div>';
+      return;
+    }
+    list.innerHTML = rows.map((row) => {
+      const user = row.profiles && row.profiles.username ? '@' + row.profiles.username : 'unknown user';
+      const device = (row.notification_devices && row.notification_devices.label) || String(row.device_id || '').slice(0, 8);
+      return '<div class="row">' +
+        '<div class="row-top">' +
+          '<span class="app">' + esc(row.app_label || row.package_name) + '</span>' +
+          '<span class="pkg">' + esc(row.package_name) + '</span>' +
+          '<span class="time">' + clock(row.posted_at) + ' · ' + ago(row.posted_at) + '</span>' +
+        '</div>' +
+        '<div class="who">' + esc(user) + ' · ' + esc(device) + '</div>' +
+        (row.title ? '<div class="title">' + esc(row.title) + '</div>' : '') +
+        (row.body ? '<div class="body">' + esc(row.body) + '</div>' : '') +
+      '</div>';
+    }).join('');
+  }
+
+  async function loadDevices() {
+    try {
+      const res = await fetch(withToken('/api/devices'));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.status);
+      const current = deviceSel.value;
+      const options = [{ value:'', label:'All devices' }].concat(
+        data.devices.map((d) => {
+          const user = d.profiles && d.profiles.username ? '@' + d.profiles.username + ' · ' : '';
+          const seen = d.last_seen_at
+            ? ' · ' + new Date(d.last_seen_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })
+            : ' · never synced';
+          return { value: d.id, label: user + (d.label || 'device') + ' #' + d.id.slice(0,6) + seen };
+        })
+      );
+      deviceSel.innerHTML = options.map((o) => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>').join('');
+      deviceSel.value = current;
+    } catch (error) {
+      console.error('devices', error);
+    }
+  }
+
+  async function load() {
+    if (!token) {
+      list.innerHTML = '<div class="error">Missing access token. Open this page with <code>?t=&lt;token&gt;</code>.</div>';
+      return;
+    }
+    try {
+      let path = '/api/rows?limit=100';
+      const term = q.value.trim();
+      if (term) path += '&q=' + encodeURIComponent(term);
+      if (deviceSel.value) path += '&device=' + encodeURIComponent(deviceSel.value);
+
+      const res = await fetch(withToken(path));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.status);
+
+      rows = data.rows;
+      const devices = new Set(rows.map((r) => r.device_id)).size;
+      const users = new Set(rows.map((r) => r.profiles && r.profiles.username)).size;
+      meta.textContent = rows.length + ' rows · ' + devices + (devices === 1 ? ' device · ' : ' devices · ') +
+        users + (users === 1 ? ' user · ' : ' users · ') + new Date().toLocaleTimeString();
+      dot.classList.remove('paused');
+      render();
+    } catch (error) {
+      dot.classList.add('paused');
+      list.innerHTML = '<div class="error">' + esc(error.message) + '</div>';
+    }
+    if (Date.now() - devicesAt > 30000) { devicesAt = Date.now(); loadDevices(); }
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (!paused) timer = setTimeout(() => { load().finally(schedule); }, 5000);
+  }
+
+  toggle.addEventListener('click', () => {
+    paused = !paused;
+    toggle.textContent = paused ? 'Resume' : 'Pause';
+    dot.classList.toggle('paused', paused);
+    if (paused) meta.textContent = 'paused';
+    schedule();
+  });
+
+  let searchTimer = null;
+  q.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { load().finally(schedule); }, 250);
+  });
+
+  deviceSel.addEventListener('change', () => { load().finally(schedule); });
+
+  loadDevices();
+  load().finally(schedule);
+</script>
+</body>
+</html>
