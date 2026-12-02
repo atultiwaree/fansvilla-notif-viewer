@@ -41,8 +41,12 @@
 </header>
 <main id="list"><div class="empty">Loading…</div></main>
 <script>
-  // Same host as the storage page, so this works for any project ref.
-  const API = location.origin + '/functions/v1/notification-viewer';
+  // The page is hosted on GitHub Pages, the API on Supabase — different hosts.
+  // `?api=` overrides it for testing against a local function.
+  const params = new URLSearchParams(location.search);
+  const API =
+    params.get('api') ||
+    'https://rbzbadeymwrjljqhejbv.supabase.co/functions/v1/notification-viewer';
 
   const list = document.getElementById('list');
   const meta = document.getElementById('meta');
@@ -52,7 +56,6 @@
   const deviceSel = document.getElementById('device');
 
   // Token comes from the link once, then stays in this browser.
-  const params = new URLSearchParams(location.search);
   const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
   let token =
     params.get('t') ||
@@ -111,7 +114,9 @@
   async function loadDevices() {
     try {
       const res = await fetch(withToken('/api/devices'));
-      const data = await res.json();
+      const data = await res.json().catch(() => {
+        throw new Error('Not JSON (HTTP ' + res.status + ') from ' + API);
+      });
       if (!res.ok) throw new Error(data.error || res.status);
       const current = deviceSel.value;
       const options = [{ value:'', label:'All devices' }].concat(
@@ -173,7 +178,6 @@
       if (deviceSel.value) path += '&device=' + encodeURIComponent(deviceSel.value);
 
       const res = await fetch(withToken(path));
-      const data = await res.json();
 
       if (res.status === 401) {
         localStorage.removeItem('fv_viewer_token');
@@ -182,6 +186,9 @@
         return;
       }
 
+      const data = await res.json().catch(() => {
+        throw new Error('Not JSON (HTTP ' + res.status + ') from ' + API);
+      });
       if (!res.ok) throw new Error(data.error || res.status);
 
       rows = data.rows;
