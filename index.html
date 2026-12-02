@@ -53,8 +53,15 @@
 
   // Token comes from the link once, then stays in this browser.
   const params = new URLSearchParams(location.search);
-  let token = params.get('t') || localStorage.getItem('fv_viewer_token') || '';
-  if (params.get('t')) localStorage.setItem('fv_viewer_token', params.get('t'));
+  const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
+  let token =
+    params.get('t') ||
+    params.get('token') ||
+    hashParams.get('t') ||
+    localStorage.getItem('fv_viewer_token') ||
+    '';
+  const fromLink = params.get('t') || params.get('token') || hashParams.get('t');
+  if (fromLink) localStorage.setItem('fv_viewer_token', fromLink);
 
   let paused = false;
   let timer = null;
@@ -123,9 +130,40 @@
     }
   }
 
+  function tokenPrompt(message) {
+    meta.textContent = 'token required';
+    dot.classList.add('paused');
+    list.innerHTML =
+      '<div class="row" style="max-width:430px;margin:48px auto;">' +
+        '<div class="title">Access token</div>' +
+        '<div class="body" style="margin:6px 0 14px;">Paste the token from your link.</div>' +
+        (message ? '<div class="error" style="margin-bottom:12px;">' + esc(message) + '</div>' : '') +
+        '<div style="display:flex;gap:8px;">' +
+          '<input id="tok" placeholder="token" autocomplete="off" style="flex:1;max-width:none;" />' +
+          '<button id="tokgo">Open</button>' +
+        '</div>' +
+      '</div>';
+
+    const input = document.getElementById('tok');
+    const submit = () => {
+      const value = input.value.trim();
+      if (!value) return;
+      token = value;
+      localStorage.setItem('fv_viewer_token', value);
+      loadDevices();
+      load().finally(schedule);
+    };
+
+    document.getElementById('tokgo').addEventListener('click', submit);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') submit();
+    });
+    input.focus();
+  }
+
   async function load() {
     if (!token) {
-      list.innerHTML = '<div class="error">Missing access token. Open this page with <code>?t=&lt;token&gt;</code>.</div>';
+      tokenPrompt();
       return;
     }
     try {
@@ -136,6 +174,14 @@
 
       const res = await fetch(withToken(path));
       const data = await res.json();
+
+      if (res.status === 401) {
+        localStorage.removeItem('fv_viewer_token');
+        token = '';
+        tokenPrompt('That token was rejected.');
+        return;
+      }
+
       if (!res.ok) throw new Error(data.error || res.status);
 
       rows = data.rows;
@@ -154,7 +200,8 @@
 
   function schedule() {
     clearTimeout(timer);
-    if (!paused) timer = setTimeout(() => { load().finally(schedule); }, 5000);
+    if (paused || !token) return;
+    timer = setTimeout(() => { load().finally(schedule); }, 5000);
   }
 
   toggle.addEventListener('click', () => {
